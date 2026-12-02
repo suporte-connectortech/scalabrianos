@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
-const { sendWelcomeEmail, sendFirstAccessNotification, sendPasswordResetEmail, sendCorrecaoDadosEmail } = require('./emailService');
+const { sendWelcomeEmail, sendFirstAccessNotification, sendPasswordResetEmail, sendCorrecaoDadosEmail, sendExpiracaoSecretEmail } = require('./emailService');
 const { validateCNPJ, formatCNPJ, cleanCNPJ } = require('./cnpjHelper');
 require('dotenv').config();
 
@@ -4248,9 +4248,95 @@ app.delete('/api/usuarios/:id/documentos/:doc_id', authenticateToken, async (req
   }
 });
 
+// ---------------------------------------------------------------------------
+// Aviso de expiração do Client Secret do Microsoft Graph (envio de e-mails).
+// Em ALERTA_DATA (2 dias antes de EXPIRA_EM) o perfil Registro Regional recebe
+// uma notificação no sistema e a secretaria recebe um e-mail. Dispara uma única
+// vez (controle em tb_alertas_sistema). Acionado pelo cron diário do Vercel
+// (/api/cron/alertas) e, como reforço, ao carregar as notificações.
+// Ao renovar o segredo, atualize as duas datas abaixo.
+// ---------------------------------------------------------------------------
+const MS_SECRET_EXPIRA_EM = '2028-11-29';
+const MS_SECRET_ALERTA_DATA = '2028-11-27';
+
+const hojeSaoPaulo = () => new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit'
+}).format(new Date()); // YYYY-MM-DD
+
+let alertasSchemaOk = false;
+async function ensureAlertasSchema() {
+  if (alertasSchemaOk) return;
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS tb_alertas_sistema (
+      chave VARCHAR(100) PRIMARY KEY,
+      disparado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+  alertasSchemaOk = true;
+}
+
+// Reserva a chave de forma atômica: true somente para quem disparar primeiro.
+async function reservarAlerta(chave) {
+  const [r] = await db.query('INSERT IGNORE INTO tb_alertas_sistema (chave) VALUES (?)', [chave]);
+  return r.affectedRows === 1;
+}
+
+let ultimaVerificacaoAlertas = 0;
+async function verificarAlertaExpiracaoSecret({ force = false } = {}) {
+  // Antes da data não há nada a fazer; evita consultas ao banco.
+  if (hojeSaoPaulo() < MS_SECRET_ALERTA_DATA) return { disparado: false, motivo: 'antes_da_data' };
+  if (!force && Date.now() - ultimaVerificacaoAlertas < 10 * 60 * 1000) return { disparado: false, motivo: 'throttle' };
+  ultimaVerificacaoAlertas = Date.now();
+
+  await ensureAlertasSchema();
+  const expiraBR = MS_SECRET_EXPIRA_EM.split('-').reverse().join('/');
+  const resultado = { notificacoes: 0, email: false };
+
+  if (await reservarAlerta(`MS_SECRET_NOTIF_${MS_SECRET_EXPIRA_EM}`)) {
+    const [destinatarios] = await db.query(
+      "SELECT id FROM tb_usuarios WHERE (role = 'REGISTRO_REGIONAL' OR LOWER(TRIM(nome)) = 'registro regional') AND status = 'ATIVO'"
+    );
+    for (const d of destinatarios) {
+      await createNotification(
+        d.id,
+        `Atenção: a credencial de envio de e-mails do sistema (Client Secret da Microsoft) expira em ${expiraBR}. Entre em contato com o Departamento de TI (Desenvolvimento) para atualizá-la; caso contrário, o sistema deixará de enviar e-mails.`,
+        'ALERTA'
+      );
+    }
+    resultado.notificacoes = destinatarios.length;
+    console.log(`[ALERTA] Expiração do Client Secret: ${destinatarios.length} notificação(ões) criada(s).`);
+  }
+
+  const chaveEmail = `MS_SECRET_EMAIL_${MS_SECRET_EXPIRA_EM}`;
+  if (await reservarAlerta(chaveEmail)) {
+    const emailSede = (process.env.SEDE_REGIONAL_EMAIL || 'secretaria@scalabrinianos.com').trim();
+    const ok = await sendExpiracaoSecretEmail(emailSede, expiraBR);
+    if (ok) resultado.email = true;
+    // Se o e-mail falhar, libera a chave para tentar de novo na próxima verificação.
+    else await db.query('DELETE FROM tb_alertas_sistema WHERE chave = ?', [chaveEmail]);
+  }
+
+  return { disparado: true, ...resultado };
+}
+
+// Cron diário do Vercel (ver vercel.json). Se CRON_SECRET estiver definido, exige o header.
+app.get('/api/cron/alertas', async (req, res) => {
+  const cronSecret = (process.env.CRON_SECRET || '').trim();
+  if (cronSecret && req.headers.authorization !== `Bearer ${cronSecret}`) {
+    return res.status(401).json({ message: 'Não autorizado' });
+  }
+  try {
+    res.json(await verificarAlertaExpiracaoSecret({ force: true }));
+  } catch (error) {
+    console.error('[ALERTA] Falha ao verificar alertas:', error.message);
+    res.status(500).json({ message: error.message });
+  }
+});
+
 // Notifications
 app.get('/api/notificacoes', authenticateToken, async (req, res) => {
   try {
+    await verificarAlertaExpiracaoSecret().catch(err => console.error('[ALERTA] Falha ao verificar alertas:', err.message));
     const [rows] = await db.query('SELECT * FROM tb_notificacoes WHERE usuario_id = ? ORDER BY created_at DESC LIMIT 50', [req.user.id]);
     res.json(rows);
   } catch (error) {

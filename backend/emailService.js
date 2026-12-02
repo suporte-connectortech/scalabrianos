@@ -32,6 +32,9 @@ function createTransporter() {
 // Microsoft Graph (Microsoft 365) — usado quando MS_TENANT_ID/MS_CLIENT_ID/
 // MS_CLIENT_SECRET estão definidos. Envia via HTTPS (POST /users/{from}/sendMail),
 // sem SMTP. Requer app no Entra ID com permissão de aplicativo Mail.Send.
+// ATENÇÃO: o Client Secret (MS_CLIENT_SECRET) expira em 29/11/2028. Antes dessa
+// data, gerar um novo segredo no Entra ID e atualizar a variável no Vercel —
+// caso contrário o envio de e-mails para de funcionar.
 // ---------------------------------------------------------------------------
 const useGraph = () => !!(clean(process.env.MS_TENANT_ID) && clean(process.env.MS_CLIENT_ID) && clean(process.env.MS_CLIENT_SECRET));
 const graphSender = () => clean(process.env.MAIL_FROM) || clean(process.env.SMTP_FROM) || clean(process.env.SMTP_USER);
@@ -337,4 +340,48 @@ async function sendCorrecaoDadosEmail(recipientEmail, { missionarioNome, mission
   }
 }
 
-module.exports = { sendWelcomeEmail, sendFirstAccessNotification, sendPasswordResetEmail, sendCorrecaoDadosEmail };
+/**
+ * Avisa a secretaria que o Client Secret do Microsoft Graph está para expirar.
+ */
+async function sendExpiracaoSecretEmail(recipientEmail, expiraEm) {
+  try {
+    await getTransporter().sendMail({
+      from: `"Sistema Scalabrinianos" <${clean(process.env.SMTP_FROM) || clean(process.env.SMTP_USER)}>`,
+      to: recipientEmail,
+      subject: `Ação necessária: credencial de e-mail do sistema expira em ${expiraEm}`,
+      text: `Aviso do Sistema Scalabrinianos\n\nA credencial usada pelo sistema para enviar e-mails (Client Secret do aplicativo Microsoft) expira em ${expiraEm}.\n\nEntre em contato com o Departamento de TI (Desenvolvimento) para que ela seja atualizada antes dessa data. Caso contrário, o sistema deixará de enviar e-mails (boas-vindas, recuperação de senha, notificações etc.).\n\nAtenciosamente,\nSistema Scalabrinianos`,
+      html: `
+        <div style="font-family: 'Inter', 'Helvetica Neue', Arial, sans-serif; color: #1f2937; background: #f8fafc; padding: 32px;">
+          <div style="max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 24px; overflow: hidden; box-shadow: 0 24px 80px rgba(15, 23, 42, 0.08);">
+            <div style="background: linear-gradient(135deg, #013375 0%, #b91c1c 100%); padding: 32px; color: #ffffff;">
+              <h1 style="margin: 0; font-size: 22px; letter-spacing: -0.5px;">⚠️ Ação necessária</h1>
+              <p style="margin: 6px 0 0; font-size: 14px; color: rgba(255,255,255,0.85);">Sistema Scalabrinianos — Aviso técnico</p>
+            </div>
+            <div style="padding: 32px;">
+              <p style="font-size: 15px; color: #475569; margin: 0 0 20px; line-height: 1.7;">
+                A credencial usada pelo sistema para enviar e-mails (<strong>Client Secret do aplicativo Microsoft</strong>) expira em:
+              </p>
+              <div style="border: 1.5px solid #fecaca; border-radius: 18px; padding: 20px; background: #fef2f2; margin-bottom: 24px; text-align: center;">
+                <span style="font-size: 26px; font-weight: 800; color: #b91c1c;">${expiraEm}</span>
+              </div>
+              <p style="font-size: 15px; color: #475569; margin: 0; line-height: 1.7;">
+                Entre em contato com o <strong>Departamento de TI (Desenvolvimento)</strong> para que ela seja atualizada antes dessa data.
+                Caso contrário, o sistema deixará de enviar e-mails (boas-vindas, recuperação de senha, notificações etc.).
+              </p>
+            </div>
+            <div style="background: #f8fafc; padding: 20px 32px; color: #64748b; font-size: 13px;">
+              <p style="margin: 0;">Atenciosamente,<br/><strong>Sistema Scalabrinianos</strong></p>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+    console.log(`[EMAIL] Client secret expiry warning sent to ${recipientEmail}`);
+    return true;
+  } catch (error) {
+    console.error('[EMAIL] Failed to send client secret expiry warning:', error.code, error.message);
+    return false;
+  }
+}
+
+module.exports = { sendWelcomeEmail, sendFirstAccessNotification, sendPasswordResetEmail, sendCorrecaoDadosEmail, sendExpiracaoSecretEmail };
