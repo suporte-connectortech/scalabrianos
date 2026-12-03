@@ -142,12 +142,15 @@ const MeusDados: React.FC = () => {
         Object.entries(r).forEach(([k, v]) => {
           if (isDocKey(k) && v) {
             const base = k === 'doc_path' ? (nomeFrom?.(r) || sectionTitle(origem)) : label(k.replace(/_doc_path$|_path$/, ''));
-            docs.push({ nome: base, origem: sectionTitle(origem), path: String(v) });
+            // Itinerário / Formação podem ter vários anexos separados por vírgula
+            const paths = k === 'doc_path' ? String(v).split(',').map(p => p.trim()).filter(Boolean) : [String(v)];
+            paths.forEach((path, i) => docs.push({ nome: paths.length > 1 ? `${base} (${i + 1})` : base, origem: sectionTitle(origem), path }));
           }
         });
       });
     };
-    data.documentos.forEach(d => docs.push({
+    // Anexos do itinerário já aparecem na própria etapa (evita duplicidade)
+    data.documentos.filter(d => !/^doc etapa|^itiner[aá]rio\s*-/i.test(d.descricao || '')).forEach(d => docs.push({
       nome: d.descricao || d.arquivo_nome || t('meus_dados.document', 'Documento'),
       origem: t('meus_dados.general_documents', 'Documentos gerais'),
       path: d.arquivo_path,
@@ -255,13 +258,17 @@ const MeusDados: React.FC = () => {
 
   const renderDocLinks = (obj: Row | null | undefined) => {
     if (!obj) return null;
-    const links = Object.entries(obj).filter(([k, v]) => isDocKey(k) && v);
+    const links = Object.entries(obj)
+      .filter(([k, v]) => isDocKey(k) && v)
+      .flatMap(([k, v]) => k === 'doc_path'
+        ? String(v).split(',').map(p => p.trim()).filter(Boolean).map((p, i, arr) => [arr.length > 1 ? `${k}#${i}` : k, p] as [string, string])
+        : [[k, String(v)] as [string, string]]);
     if (links.length === 0) return null;
     return (
       <div className="md-doc-links">
         {links.map(([k, v]) => (
           <a key={k} href={getFileUrl(String(v)) || '#'} target="_blank" rel="noreferrer" className="md-doc-chip">
-            <Eye size={14} /> {k === 'doc_path' ? t('meus_dados.view_document', 'Ver documento') : label(k.replace(/_doc_path$|_path$/, ''))}
+            <Eye size={14} /> {k.startsWith('doc_path') ? `${t('meus_dados.view_document', 'Ver documento')}${k.includes('#') ? ` ${Number(k.split('#')[1]) + 1}` : ''}` : label(k.replace(/_doc_path$|_path$/, ''))}
           </a>
         ))}
       </div>

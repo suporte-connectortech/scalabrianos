@@ -524,7 +524,10 @@
         "observations": "Observações",
         "select_or_type": "Selecione ou digite...",
         "confirm_save": "Confirmar e Salvar",
-        "confirm": "Confirmar"
+        "confirm": "Confirmar",
+        "religious_docs": "Certidões e documentos anexados",
+        "attach_another_doc": "Anexar outro documento",
+        "document_n": "Documento {{n}}"
       },
       "print": {
         "org_name": "Congregação dos Missionários de São Carlos – Scalabrinianos",

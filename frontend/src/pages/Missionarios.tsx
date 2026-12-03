@@ -512,7 +512,7 @@ const Missionarios: React.FC = () => {
 
   // Step 5 — academic formation doc
   const formacaoFileRef = useRef<HTMLInputElement>(null);
-  const [formacaoDocFile, setFormacaoDocFile] = useState<File | null>(null);
+  const [formacaoDocFiles, setFormacaoDocFiles] = useState<File[]>([]);
 
   // Step 7 — health doc
   const saudeFileRef = useRef<HTMLInputElement>(null);
@@ -598,7 +598,7 @@ const Missionarios: React.FC = () => {
     setBatismoDocFile(null);
     setComunhaoDocFile(null);
     setCrismaDocFile(null);
-    setFormacaoDocFile(null);
+    setFormacaoDocFiles([]);
     setSaudeDocFile(null);
     setQuadroCvFile(null);
     setItineraryDocs([]);
@@ -855,15 +855,18 @@ const Missionarios: React.FC = () => {
       await api.post(`/usuarios/${newId}/nacionalidades`, { nacionalidades: filteredNacs });
 
       // 9 — Itinerário Formativo
+      // Anexos do itinerário ficam só na etapa (não aparecem em "Documentos & Anexos" dos Dados Civis);
+      // uma etapa pode ter vários anexos, separados por vírgula em doc_path
       const stageDocs: Record<string, string> = {};
       for (const idoc of itineraryDocs) {
         const fd = new FormData();
         fd.append('arquivo', idoc.file);
-        fd.append('descricao', `Itinerário - ${idoc.stage}`);
-        const upRes = await api.post(`/usuarios/${newId}/documentos`, fd, {
+        const upRes = await api.post('/upload-anexo', fd, {
           headers: { 'Content-Type': 'multipart/form-data' },
         });
-        stageDocs[itinStageCode(idoc.stage)] = upRes.data.url || upRes.data.arquivo_path;
+        const code = itinStageCode(idoc.stage);
+        const newPath = upRes.data.arquivo_path || upRes.data.url;
+        stageDocs[code] = stageDocs[code] ? `${stageDocs[code]},${newPath}` : newPath;
       }
 
       const finalItinerario = wizardData.itinerario
@@ -882,14 +885,16 @@ const Missionarios: React.FC = () => {
       await api.post(`/usuarios/${newId}/itinerario`, { stages: finalItinerario });
 
       // 10 — Formação Acadêmica (o comprovante fica vinculado ao registro, como no perfil)
-      if (wizardData.formacao_curso || wizardData.formacao_instituicao || formacaoDocFile) {
-        let formacaoDocPath: string | null = null;
-        if (formacaoDocFile) {
+      if (wizardData.formacao_curso || wizardData.formacao_instituicao || formacaoDocFiles.length > 0) {
+        const formacaoPaths: string[] = [];
+        for (const file of formacaoDocFiles) {
           const fd = new FormData();
-          fd.append('arquivo', formacaoDocFile);
+          fd.append('arquivo', file);
           const upRes = await api.post('/upload-anexo', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
-          formacaoDocPath = upRes.data?.arquivo_path || upRes.data?.url || null;
+          const path = upRes.data?.arquivo_path || upRes.data?.url;
+          if (path) formacaoPaths.push(path);
         }
+        const formacaoDocPath = formacaoPaths.length > 0 ? formacaoPaths.join(',') : null;
         await api.post(`/usuarios/${newId}/formacao-academica`, {
           curso: wizardData.formacao_curso,
           faculdade: wizardData.formacao_instituicao,
@@ -2212,22 +2217,35 @@ const Missionarios: React.FC = () => {
                   <div className="wizard-divider" style={{ marginTop: '14px' }}>{t('profile.modal.attach_doc_image', 'Anexar Documento / Imagem (Certificado, Diploma, Declaração)')}</div>
                   <div className="doc-add-row" style={{ alignItems: 'center' }}>
                     <button type="button" className="btn-add-doc" onClick={() => formacaoFileRef.current?.click()}>
-                      <Plus size={16} /> <span>{formacaoDocFile ? t('missionaries.wizard.common.replace_doc', 'Substituir Documento') : t('missionaries.wizard.common.attach_pdf_image', 'Anexar PDF / Imagem')}</span>
+                      <Plus size={16} /> <span>{formacaoDocFiles.length > 0 ? t('profile.ui.attach_another_doc', 'Anexar outro documento') : t('missionaries.wizard.common.attach_pdf_image', 'Anexar PDF / Imagem')}</span>
                     </button>
-                    <span style={{ fontSize: '13px', color: formacaoDocFile ? '#166534' : '#666' }}>
-                      {formacaoDocFile ? formacaoDocFile.name : t('missionaries.wizard.common.no_file_selected', 'Nenhum arquivo selecionado')}
-                    </span>
+                    {formacaoDocFiles.length === 0 && (
+                      <span style={{ fontSize: '13px', color: '#666' }}>
+                        {t('missionaries.wizard.common.no_file_selected', 'Nenhum arquivo selecionado')}
+                      </span>
+                    )}
                     <input
                       ref={formacaoFileRef}
                       type="file"
                       accept=".pdf,.jpg,.jpeg,.png"
                       style={{ display: 'none' }}
-                      onChange={e => setFormacaoDocFile(e.target.files?.[0] || null)}
+                      onChange={e => {
+                        const file = e.target.files?.[0];
+                        if (file) setFormacaoDocFiles(prev => [...prev, file]);
+                        e.target.value = '';
+                      }}
                     />
-                    {formacaoDocFile && (
-                      <button type="button" onClick={() => setFormacaoDocFile(null)} style={{ background: 'none', border: 'none', color: '#e57373', cursor: 'pointer', fontSize: '18px' }} title={t('profile.ui.remove', 'Remover')}>✕</button>
-                    )}
                   </div>
+                  {formacaoDocFiles.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                      {formacaoDocFiles.map((file, idx) => (
+                        <div key={file.name + idx} style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px', color: '#166534' }}>
+                          <span>{file.name}</span>
+                          <button type="button" onClick={() => setFormacaoDocFiles(prev => prev.filter((_, i) => i !== idx))} style={{ background: 'none', border: 'none', color: '#e57373', cursor: 'pointer', fontSize: '18px' }} title={t('profile.ui.remove', 'Remover')}>✕</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2660,7 +2678,7 @@ const Missionarios: React.FC = () => {
                       <div className="summary-row"><span>{t('missionaries.wizard.access.summary_transfer', 'Transferência')}:</span><strong>{wizardData.transferido_origem || '—'} ➔ {wizardData.transferido_destino || '—'}</strong></div>
                     )}
                     <div className="summary-row"><span>{t('missionaries.wizard.access.summary_houses', 'Casas Vinculadas')}:</span><strong>{casasVinculos.length}</strong></div>
-                    <div className="summary-row"><span>{t('missionaries.wizard.access.summary_docs', 'Documentos Anexados')}:</span><strong>{docs.length + (certidaoObitoFile ? 1 : 0) + exclaustradoDocFiles.length + transferidoDocFiles.length + (formacaoDocFile ? 1 : 0) + (saudeDocFile ? 1 : 0) + (quadroCvFile ? 1 : 0)}</strong></div>
+                    <div className="summary-row"><span>{t('missionaries.wizard.access.summary_docs', 'Documentos Anexados')}:</span><strong>{docs.length + (certidaoObitoFile ? 1 : 0) + exclaustradoDocFiles.length + transferidoDocFiles.length + formacaoDocFiles.length + (saudeDocFile ? 1 : 0) + (quadroCvFile ? 1 : 0)}</strong></div>
                   </div>
                 </div>
               )}

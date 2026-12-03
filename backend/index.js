@@ -379,6 +379,66 @@ async function logAccess(usuarioId, tipo, req, detalhes) {
   } catch (err) { console.error('Error logging access:', err?.message || err); }
 }
 
+// ── Categorias de anexos (tb_documentos) ─────────────────────────────────────
+// "Dados Civis" deve listar apenas documentos civis (RG, RNM, CI, DI, CPF,
+// Passaporte, CNH, Título de Eleitor). Os demais uploads (itinerário, religiosos,
+// situação, recibos...) recebem outra categoria e não aparecem ali.
+const DOC_CATEGORIAS = ['civil', 'religioso', 'itinerario', 'formacao', 'situacao', 'financeiro', 'curriculo'];
+const inferDocCategoria = (descricao) => {
+  const d = String(descricao || '').toLowerCase();
+  if (d.startsWith('doc etapa') || /^itiner[aá]rio\s*-/.test(d)) return 'itinerario';
+  if (d.includes('exclaustra') || d.includes('transfer')) return 'situacao';
+  if (d.startsWith('recibo')) return 'financeiro';
+  if (d.startsWith('documento formacao-academica')) return 'formacao';
+  if (d.startsWith('documento quadro-pessoal')) return 'curriculo';
+  if (/batism|crism|comunh|ordena|votos|diacon|presbit/.test(d)) return 'religioso';
+  return 'civil';
+};
+
+let docCategoriaReady = null;
+function ensureDocumentoCategoria() {
+  if (!docCategoriaReady) {
+    docCategoriaReady = (async () => {
+      const [cols] = await db.query(`SHOW COLUMNS FROM tb_documentos LIKE 'categoria'`);
+      if (cols.length === 0) {
+        await db.query(`ALTER TABLE tb_documentos ADD COLUMN categoria VARCHAR(30) DEFAULT NULL`);
+      }
+      // Classifica anexos antigos (sem categoria) a partir da descrição
+      const [rows] = await db.query(`SELECT id, descricao FROM tb_documentos WHERE categoria IS NULL`);
+      for (const r of rows) {
+        await db.query('UPDATE tb_documentos SET categoria = ? WHERE id = ?', [inferDocCategoria(r.descricao), r.id]);
+      }
+      return true;
+    })().catch(err => {
+      console.error('[BACKEND] Could not ensure tb_documentos.categoria:', err?.message || err);
+      docCategoriaReady = null;
+      return false;
+    });
+  }
+  return docCategoriaReady;
+}
+
+// Itinerário e Formação Acadêmica aceitam vários anexos (caminhos separados por vírgula)
+let docPathTextReady = null;
+function ensureDocPathText() {
+  if (!docPathTextReady) {
+    docPathTextReady = (async () => {
+      for (const table of ['tb_itinerario_formativo', 'tb_formacao_academica']) {
+        const [cols] = await db.query(`SHOW COLUMNS FROM ${table} LIKE 'doc_path'`);
+        if (cols.length > 0 && !/text/i.test(cols[0].Type || '')) {
+          await db.query(`ALTER TABLE ${table} MODIFY COLUMN doc_path TEXT DEFAULT NULL`);
+        }
+      }
+      return true;
+    })().catch(err => {
+      console.error('[BACKEND] Could not widen doc_path columns:', err?.message || err);
+      docPathTextReady = null;
+      return false;
+    });
+  }
+  return docPathTextReady;
+}
+
 let schemaEnsured = false;
 let schemaEnsuring = false;
 async function ensureOptionalSchema() {
@@ -628,6 +688,8 @@ async function ensureOptionalSchema() {
     } catch (colErr) {
       console.error('[BACKEND] Could not add TRANSFERIDO to situacao enum:', colErr?.message || colErr);
     }
+    await ensureDocumentoCategoria();
+    await ensureDocPathText();
     schemaEnsured = true;
   } catch (err) {
     console.error('[BACKEND] Optional schema ensure failed:', err?.message || err);
@@ -2686,6 +2748,7 @@ app.post('/api/usuarios/:id/itinerario/get', authenticateToken, async (req, res)
 app.post('/api/usuarios/:id/itinerario', authenticateToken, async (req, res) => {
   const { stages } = req.body; // Expecting an array of stages
   try {
+    await ensureDocPathText();
     // Basic implementation: Delete existing and insert new
     await db.query('DELETE FROM tb_itinerario_formativo WHERE usuario_id = ?', [req.params.id]);
     for (const stage of stages) {
@@ -2824,6 +2887,7 @@ app.get('/api/usuarios/:id/formacao-academica', authenticateToken, async (req, r
 app.post('/api/usuarios/:id/formacao-academica', authenticateToken, async (req, res) => {
   const { curso, faculdade, periodo, doc_path, observacoes } = req.body;
   try {
+    await ensureDocPathText();
     try {
       await db.query('ALTER TABLE tb_formacao_academica ADD COLUMN observacoes TEXT');
     } catch (_) {}
@@ -2839,6 +2903,7 @@ app.post('/api/usuarios/:id/formacao-academica', authenticateToken, async (req, 
 app.put('/api/usuarios/:id/formacao-academica/:fid', authenticateToken, async (req, res) => {
   const { curso, faculdade, periodo, doc_path, observacoes } = req.body;
   try {
+    await ensureDocPathText();
     try {
       await db.query('ALTER TABLE tb_formacao_academica ADD COLUMN observacoes TEXT');
     } catch (_) {}
@@ -4136,14 +4201,16 @@ app.get('/api/logs-acesso', authenticateToken, async (req, res) => {
 // Documents
 app.get('/api/usuarios/:id/documentos', authenticateToken, async (req, res) => {
   try {
+    await ensureDocumentoCategoria();
     const [rows] = await db.query(
       `SELECT * FROM tb_documentos WHERE usuario_id = ? AND descricao NOT LIKE 'Documento formacao-academica%' AND descricao NOT LIKE 'Documento quadro-pessoal%' ORDER BY created_at DESC`,
       [req.params.id]
     );
     // Map to frontend-expected shape: url (from arquivo_path) and data_upload (from created_at)
     const BASE_URL = process.env.BASE_URL || '';
-    const docs = rows.map(r => ({
+    const docs = rows.map(({ arquivo_conteudo, ...r }) => ({
       ...r,
+      categoria: r.categoria || inferDocCategoria(r.descricao),
       url: r.arquivo_path ? `${BASE_URL}${r.arquivo_path}` : null,
       data_upload: r.created_at
     }));
@@ -4196,6 +4263,7 @@ app.post('/api/usuarios/:id/documentos', authenticateToken, (req, res, next) => 
   });
 }, async (req, res) => {
   const { descricao } = req.body;
+  const categoria = DOC_CATEGORIAS.includes(req.body.categoria) ? req.body.categoria : inferDocCategoria(descricao);
   if (!req.file) return res.status(400).json({ message: 'Arquivo não enviado. Selecione um arquivo PDF, JPG ou PNG.' });
   const ext = path.extname(req.file.originalname).toLowerCase().replace('.', '');
   // Sanitize filename to handle macOS NFD unicode / special chars that break MySQL latin1 columns
@@ -4208,10 +4276,16 @@ app.post('/api/usuarios/:id/documentos', authenticateToken, (req, res, next) => 
     }
     const filePath = `/uploads/documentos/${req.file.filename}`;
     const BASE_URL = process.env.BASE_URL || '';
-    const [result] = await db.query(
-      'INSERT INTO tb_documentos (usuario_id, descricao, arquivo_path, arquivo_nome, tipo_arquivo, arquivo_conteudo) VALUES (?, ?, ?, ?, ?, ?)',
-      [req.params.id, sanitizeString(descricao) || 'Documento', filePath, safeFilename, ext, fileBuffer]
-    );
+    const hasCategoria = await ensureDocumentoCategoria();
+    const [result] = hasCategoria
+      ? await db.query(
+        'INSERT INTO tb_documentos (usuario_id, descricao, arquivo_path, arquivo_nome, tipo_arquivo, arquivo_conteudo, categoria) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [req.params.id, sanitizeString(descricao) || 'Documento', filePath, safeFilename, ext, fileBuffer, categoria]
+      )
+      : await db.query(
+        'INSERT INTO tb_documentos (usuario_id, descricao, arquivo_path, arquivo_nome, tipo_arquivo, arquivo_conteudo) VALUES (?, ?, ?, ?, ?, ?)',
+        [req.params.id, sanitizeString(descricao) || 'Documento', filePath, safeFilename, ext, fileBuffer]
+      );
     await logAction(req.user.id, 'UPLOAD_DOCUMENTO', 'tb_documentos', `Documento "${descricao}" enviado para usuario ${req.params.id}`);
     res.json({
       success: true,
@@ -4221,6 +4295,7 @@ app.post('/api/usuarios/:id/documentos', authenticateToken, (req, res, next) => 
       arquivo_nome: safeFilename,
       tipo_arquivo: ext,
       descricao: sanitizeString(descricao) || 'Documento',
+      categoria,
       data_upload: new Date().toISOString()
     });
   } catch (error) {

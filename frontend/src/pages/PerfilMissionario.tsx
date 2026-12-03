@@ -131,6 +131,23 @@ interface SituacaoData {
 
 const MAX_TRANSFERIDO_DOCS = 4;
 
+// Categoria do anexo em tb_documentos. Anexos antigos (sem categoria) são classificados pela descrição.
+const inferDocCategoria = (descricao?: string): string => {
+  const d = (descricao || '').toLowerCase();
+  if (d.startsWith('doc etapa') || /^itiner[aá]rio\s*-/.test(d)) return 'itinerario';
+  if (d.includes('exclaustra') || d.includes('transfer')) return 'situacao';
+  if (d.startsWith('recibo')) return 'financeiro';
+  if (d.startsWith('documento formacao-academica')) return 'formacao';
+  if (d.startsWith('documento quadro-pessoal')) return 'curriculo';
+  if (/batism|crism|comunh|ordena|votos|diacon|presbit/.test(d)) return 'religioso';
+  return 'civil';
+};
+const docCategoria = (doc: { categoria?: string; descricao?: string }) => doc.categoria || inferDocCategoria(doc.descricao);
+
+// Itinerário e Formação Acadêmica guardam vários anexos no mesmo campo, separados por vírgula
+const splitDocPaths = (paths?: string | null): string[] => (paths || '').split(',').map(p => p.trim()).filter(Boolean);
+const joinDocPaths = (paths: string[]): string => paths.filter(Boolean).join(',');
+
 const PAISES_COMMON = [
   'Afeganistão', 'África do Sul', 'Albânia', 'Alemanha', 'Andorra', 'Angola', 'Antígua e Barbuda', 'Arábia Saudita', 'Argélia', 'Argentina', 'Armênia', 'Austrália', 'Áustria', 'Azerbaijão',
   'Bahamas', 'Bangladesh', 'Barbados', 'Bahrein', 'Bélgica', 'Belize', 'Benim', 'Bielorrússia', 'Bolívia', 'Bósnia e Herzegovina', 'Botsuana', 'Brasil', 'Brunei', 'Bulgária', 'Burquina Faso', 'Burundi',
@@ -154,6 +171,7 @@ interface Documento {
   data_upload: string;
   tipo_arquivo?: string;
   arquivo_nome?: string;
+  categoria?: string;
 }
 
 interface FormacaoAcademica {
@@ -461,6 +479,8 @@ const PerfilMissionario: React.FC = () => {
   const [itinerarioStages, setItinerarioStages] = useState<ItineraryStage[]>([]);
   const itinFileInputRef = useRef<HTMLInputElement>(null);
   const activeEtapaRef = useRef<string | null>(null);
+  const formacaoFileInputRef = useRef<HTMLInputElement>(null);
+  const activeFormacaoRef = useRef<FormacaoAcademica | null>(null);
   // New Sections State
   const [formacaoAcademica, setFormacaoAcademica] = useState<FormacaoAcademica[]>([]);
   const [atividadesMissionarias, setAtividadesMissionarias] = useState<AtividadeMissionaria[]>([]);
@@ -893,6 +913,7 @@ const PerfilMissionario: React.FC = () => {
                 const fd = new FormData();
                 fd.append('arquivo', file);
                 fd.append('descricao', `Documento de Exclaustração`);
+                fd.append('categoria', 'situacao');
                 setIsSaving(true);
                 try {
                   const res = await api.post(`/usuarios/${id}/documentos`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
@@ -1642,6 +1663,7 @@ const PerfilMissionario: React.FC = () => {
     const formData = new FormData();
     formData.append('arquivo', file);
     formData.append('descricao', pendingDocDesc);
+    formData.append('categoria', 'civil');
 
     setIsSaving(true);
     try {
@@ -1666,6 +1688,7 @@ const PerfilMissionario: React.FC = () => {
     const formData = new FormData();
     formData.append('arquivo', file);
     formData.append('descricao', pendingReligiousDocDesc);
+    formData.append('categoria', 'religioso');
 
     setIsSaving(true);
     try {
@@ -1824,17 +1847,17 @@ const PerfilMissionario: React.FC = () => {
     setIsSaving(true);
     const fd = new FormData();
     fd.append('arquivo', file);
-    fd.append('descricao', `Doc Etapa: ${etapa}`);
 
     try {
-      const res = await api.post(`/usuarios/${id}/documentos`, fd, {
+      // Anexo próprio do itinerário: não entra em "Documentos & Anexos" dos Dados Civis
+      const res = await api.post(`/upload-anexo`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' }
       });
-      const newPath = res.data.url || res.data.arquivo_path;
+      const newPath = res.data.arquivo_path || res.data.url;
       const existing = itinerarioStages.find(s => s.etapa === etapa);
       let newStages: ItineraryStage[] = [];
       if (existing) {
-        newStages = itinerarioStages.map(s => s.etapa === etapa ? { ...s, doc_path: newPath } : s);
+        newStages = itinerarioStages.map(s => s.etapa === etapa ? { ...s, doc_path: joinDocPaths([...splitDocPaths(s.doc_path), newPath]) } : s);
       } else {
         newStages = [...itinerarioStages, { etapa, local: '', periodo: '', doc_path: newPath, is_sub_etapa: false }];
       }
@@ -1912,7 +1935,11 @@ const PerfilMissionario: React.FC = () => {
       });
       const filePath = res.data.arquivo_path || res.data.url;
       const fieldName = endpoint === 'quadro-pessoal' ? 'cv_path' : 'doc_path';
-      setTempForm(prev => ({ ...prev, [fieldName]: filePath }));
+      if (endpoint === 'formacao-academica' || endpoint === 'itinerario') {
+        setTempForm(prev => ({ ...prev, doc_path: joinDocPaths([...splitDocPaths(prev.doc_path), filePath]) }));
+      } else {
+        setTempForm(prev => ({ ...prev, [fieldName]: filePath }));
+      }
       appAlert(t('profile.msgs.doc_attached', 'Documento anexado com sucesso!'));
     } catch {
       appAlert(t('profile.msgs.doc_upload_error', 'Erro ao enviar documento'));
@@ -1928,6 +1955,151 @@ const PerfilMissionario: React.FC = () => {
       await api.delete(`/usuarios/${id}/${endpoint}/${itemId}`);
       fetchData();
     } catch { appAlert(t('profile.msgs.record_remove_error', 'Erro ao remover registro')); }
+  };
+
+  const handleFormacaoDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const f = activeFormacaoRef.current;
+    if (!file || !f) return;
+    setIsSaving(true);
+    const fd = new FormData();
+    fd.append('arquivo', file);
+    try {
+      const res = await api.post(`/upload-anexo`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const newPath = res.data.arquivo_path || res.data.url;
+      await api.put(`/usuarios/${id}/formacao-academica/${f.id}`, {
+        curso: f.curso, faculdade: f.faculdade, periodo: f.periodo, observacoes: f.observacoes,
+        doc_path: joinDocPaths([...splitDocPaths(f.doc_path), newPath])
+      });
+      appAlert(t('profile.msgs.doc_attached', 'Documento anexado com sucesso!'));
+      await fetchData(false);
+    } catch {
+      appAlert(t('profile.msgs.doc_attach_error', 'Erro ao anexar documento'));
+    } finally {
+      setIsSaving(false);
+      e.target.value = '';
+      activeFormacaoRef.current = null;
+    }
+  };
+
+  // Links para os anexos de um registro (Itinerário / Formação Acadêmica)
+  const renderDocPathLinks = (paths: string | undefined | null, singleLabel: string) => {
+    const list = splitDocPaths(paths);
+    if (list.length === 0) return null;
+    return (
+      <div style={{ marginTop: '8px', display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+        {list.map((p, idx) => (
+          <a
+            key={p + idx}
+            href={getFileUrl(p) || '#'}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-itin-doc success"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textDecoration: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', fontWeight: 600 }}
+          >
+            <FileText size={14} /> {list.length === 1 ? singleLabel : t('profile.ui.document_n', { n: idx + 1, defaultValue: 'Documento {{n}}' })}
+          </a>
+        ))}
+      </div>
+    );
+  };
+
+  // Editor de vários anexos dentro do modal (Itinerário / Formação Acadêmica)
+  const renderDocPathsEditor = (label: string, endpoint: string) => {
+    const list = splitDocPaths(tempForm.doc_path);
+    return (
+      <div className="form-group">
+        <label>{label}</label>
+        {list.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px', marginBottom: '8px' }}>
+            {list.map((p, idx) => (
+              <div key={p + idx} style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                    {/\.(jpe?g|png|webp)$/i.test(p) ? (
+                      <img src={getFileUrl(p) || ''} alt="" style={{ height: '32px', width: 'auto', borderRadius: '4px', objectFit: 'cover', border: '1px solid #cbd5e1' }} />
+                    ) : (
+                      <FileText size={18} style={{ color: '#013375', flexShrink: 0 }} />
+                    )}
+                    <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>
+                      {t('profile.ui.document_n', { n: idx + 1, defaultValue: 'Documento {{n}}' })}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    <a
+                      href={getFileUrl(p) || '#'}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ fontSize: '0.85rem', color: '#1d4ed8', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}
+                    >
+                      <Eye size={14} /> {t('profile.ui.view', 'Visualizar')}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setTempForm(prev => ({ ...prev, doc_path: joinDocPaths(splitDocPaths(prev.doc_path).filter((_, i) => i !== idx)) }))}
+                      style={{ fontSize: '0.85rem', color: '#ef4444', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}
+                    >
+                      <Trash2 size={14} /> {t('profile.modal.delete_attachment', 'Excluir Anexo')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {list.length > 0 && (
+          <span style={{ fontSize: '0.8rem', color: '#64748b', display: 'block', marginBottom: '4px' }}>
+            {t('profile.ui.attach_another_doc', 'Anexar outro documento')}
+          </span>
+        )}
+        <div className="file-input-wrapper" style={{ marginTop: '6px' }}>
+          <FileInputButton
+            key={list.length}
+            onChange={e => uploadGenericDoc(e, endpoint)}
+            accept=".pdf,.jpg,.jpeg,.png"
+            disabled={isSaving}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  // Dados Civis lista só documentos civis; os religiosos aparecem em Dados Religiosos
+  const civilDocs = documentos.filter(d => docCategoria(d) === 'civil');
+  const religiousDocs = documentos.filter(d => docCategoria(d) === 'religioso');
+
+  const renderDocCard = (doc: Documento) => {
+    const ext = (doc.tipo_arquivo || 'file').toUpperCase();
+    const isPdf = ext === 'PDF';
+    const isImg = ['PNG', 'JPG', 'JPEG'].includes(ext);
+    return (
+      <div key={doc.id} className="doc-card">
+        <div className={`doc-card-icon ${isPdf ? 'pdf' : isImg ? 'img' : 'file'}`}>
+          {isPdf ? <FileText size={22} /> : isImg ? <Eye size={22} /> : <FileText size={22} />}
+          <span className="doc-type-badge">{ext}</span>
+        </div>
+        <div className="doc-card-body">
+          <span className="doc-card-name" title={doc.descricao}>{doc.descricao}</span>
+          <span className="doc-card-meta">
+            {doc.arquivo_nome && <span className="doc-filename" title={doc.arquivo_nome}>{doc.arquivo_nome}</span>}
+            <span className="doc-date">· {new Date(doc.data_upload).toLocaleDateString(getDateLocale())}</span>
+          </span>
+        </div>
+        <div className="doc-card-actions">
+          <a href={getFileUrl(doc.url) || '#'} target="_blank" rel="noreferrer" className="doc-btn view" title={t('profile.ui.view', 'Visualizar')}>
+            <Eye size={15} />
+          </a>
+          <a href={getFileUrl(doc.url) || '#'} download={doc.arquivo_nome} className="doc-btn download" title={t('profile.ui.download', 'Download')}>
+            <Download size={15} />
+          </a>
+          {canEdit && (
+            <button className="doc-btn delete" onClick={() => removeDocument(doc.id)} title={t('common.delete', 'Excluir')}>
+              <Trash2 size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   if (isLoading) return <div className="perfil-loading"><Loader2 className="animate-spin" size={40} /><p>{t('profile.loading')}</p></div>;
@@ -2071,26 +2243,9 @@ const PerfilMissionario: React.FC = () => {
                         <strong>{t('profile.ui.observation', 'Observação')}:</strong> {stage.observacoes}
                       </div>
                     )}
-                    {stage.doc_path && (
-                      <div style={{ marginTop: '8px' }}>
-                        <a
-                          href={getFileUrl(stage.doc_path) || '#'}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn-itin-doc success"
-                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textDecoration: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', fontWeight: 600 }}
-                        >
-                          <FileText size={14} /> {t('profile.itinerary.view_doc_proof', 'Visualizar Documento / Comprovante')}
-                        </a>
-                      </div>
-                    )}
+                    {renderDocPathLinks(stage.doc_path, t('profile.itinerary.view_doc_proof', 'Visualizar Documento / Comprovante'))}
                   </div>
                   <div className="item-actions-premium" style={{ display: 'flex', gap: '8px' }}>
-                    {stage.doc_path && (
-                      <a href={getFileUrl(stage.doc_path) || '#'} target="_blank" rel="noreferrer" className="btn-action-lite" title={t('profile.ui.view_doc', 'Visualizar Documento')}>
-                        <Eye size={14} />
-                      </a>
-                    )}
                     {canEdit && (
                       <>
                         <button
@@ -2101,16 +2256,15 @@ const PerfilMissionario: React.FC = () => {
                         >
                           <Edit size={14} />
                         </button>
-                        {!stage.doc_path && (
-                          <button
-                            type="button"
-                            className="btn-action-lite"
-                            onClick={() => { activeEtapaRef.current = stage.etapa; itinFileInputRef.current?.click(); }}
-                            title={t('profile.ui.attach_doc', 'Anexar Documento')}
-                          >
-                            <FileText size={14} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="btn-action-lite"
+                          onClick={() => { activeEtapaRef.current = stage.etapa; itinFileInputRef.current?.click(); }}
+                          title={t('profile.ui.attach_doc', 'Anexar Documento')}
+                          disabled={isSaving}
+                        >
+                          <FileText size={14} />
+                        </button>
                         {(stage.etapa.includes('-') || hasContent) && (
                           <button
                             type="button"
@@ -2837,43 +2991,11 @@ const PerfilMissionario: React.FC = () => {
                     </div>
                   )}
 
-                  {documentos.length === 0 ? (
+                  {civilDocs.length === 0 ? (
                     <p className="empty-msg">{t('profile.ui.no_doc_attached', 'Nenhum documento anexado.')}</p>
                   ) : (
                     <div className="docs-grid">
-                      {documentos.map(doc => {
-                        const ext = (doc.tipo_arquivo || 'file').toUpperCase();
-                        const isPdf = ext === 'PDF';
-                        const isImg = ['PNG', 'JPG', 'JPEG'].includes(ext);
-                        return (
-                          <div key={doc.id} className="doc-card">
-                            <div className={`doc-card-icon ${isPdf ? 'pdf' : isImg ? 'img' : 'file'}`}>
-                              {isPdf ? <FileText size={22} /> : isImg ? <Eye size={22} /> : <FileText size={22} />}
-                              <span className="doc-type-badge">{ext}</span>
-                            </div>
-                            <div className="doc-card-body">
-                              <span className="doc-card-name" title={doc.descricao}>{doc.descricao}</span>
-                              <span className="doc-card-meta">
-                                {doc.arquivo_nome && <span className="doc-filename" title={doc.arquivo_nome}>{doc.arquivo_nome}</span>}
-                                <span className="doc-date">· {new Date(doc.data_upload).toLocaleDateString(getDateLocale())}</span>
-                              </span>
-                            </div>
-                            <div className="doc-card-actions">
-                              <a href={getFileUrl(doc.url) || '#'} target="_blank" rel="noreferrer" className="doc-btn view" title={t('profile.ui.view', 'Visualizar')}>
-                                <Eye size={15} />
-                              </a>
-                              <a href={getFileUrl(doc.url) || '#'} download={doc.arquivo_nome} className="doc-btn download" title={t('profile.ui.download', 'Download')}>
-                                <Download size={15} />
-                              </a>
-                              {canEdit && (
-                                <button className="doc-btn delete" onClick={() => removeDocument(doc.id)} title={t('common.delete', 'Excluir')}>
-                                  <Trash2 size={15} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {civilDocs.map(renderDocCard)}
                     </div>
                   )}
                 </div>
@@ -3281,6 +3403,16 @@ const PerfilMissionario: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                  {religiousDocs.length > 0 && (
+                    <>
+                      <div className="section-title mt-4">
+                        <h3>{t('profile.ui.religious_docs', 'Certidões e documentos anexados')}</h3>
+                      </div>
+                      <div className="docs-grid">
+                        {religiousDocs.map(renderDocCard)}
+                      </div>
+                    </>
+                  )}
                   {canEdit && (
                     <div className="section-actions" style={{ marginTop: '20px' }}>
                       <button className="btn-save-perfil" onClick={saveReligiosos} disabled={isSaving}>
@@ -3482,6 +3614,7 @@ const PerfilMissionario: React.FC = () => {
                     </div>
                   </div>
 
+                  <input type="file" ref={formacaoFileInputRef} onChange={handleFormacaoDocUpload} style={{ display: 'none' }} accept=".pdf,.jpg,.jpeg,.png" />
                   <div className="generic-list">
                     {[...formacaoAcademica]
                       .sort((a, b) => {
@@ -3506,28 +3639,19 @@ const PerfilMissionario: React.FC = () => {
                                 <strong>{t('profile.ui.obs_short', 'Obs')}:</strong> {f.observacoes}
                               </div>
                             )}
-                            {f.doc_path && (
-                              <div style={{ marginTop: '8px' }}>
-                                <a
-                                  href={getFileUrl(f.doc_path) || '#'}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="btn-itin-doc success"
-                                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', textDecoration: 'none', padding: '4px 10px', borderRadius: '6px', fontSize: '0.8rem', background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0', fontWeight: 600 }}
-                                >
-                                  <FileText size={14} /> {t('profile.ui.view_proof_attachment', 'Visualizar Comprovante / Anexo')}
-                                </a>
-                              </div>
-                            )}
+                            {renderDocPathLinks(f.doc_path, t('profile.ui.view_proof_attachment', 'Visualizar Comprovante / Anexo'))}
                           </div>
                           <div className="item-actions-premium" style={{ display: 'flex', gap: '8px' }}>
-                            {f.doc_path && (
-                              <a href={getFileUrl(f.doc_path) || '#'} target="_blank" rel="noreferrer" className="btn-action-lite" title={t('profile.ui.view_doc', 'Visualizar Documento')}>
-                                <Eye size={14} />
-                              </a>
-                            )}
                             {canEdit && (
                               <>
+                                <button
+                                  className="btn-action-lite"
+                                  onClick={() => { activeFormacaoRef.current = f; formacaoFileInputRef.current?.click(); }}
+                                  title={t('profile.ui.attach_doc', 'Anexar Documento')}
+                                  disabled={isSaving}
+                                >
+                                  <FileText size={14} />
+                                </button>
                                 <button
                                   className="btn-action-lite"
                                   onClick={() => {
@@ -4516,70 +4640,7 @@ const PerfilMissionario: React.FC = () => {
                             onChange={e => setTempForm({ ...tempForm, observacoes: e.target.value })}
                           />
                         </div>
-                        <div className="form-group">
-                          <label>{t('profile.modal.attach_doc_proof', 'Anexar Documento / Comprovante (PDF, JPG, PNG)')}</label>
-                          {tempForm.doc_path ? (
-                            <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0', marginTop: '6px' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  <FileText size={18} style={{ color: '#013375' }} />
-                                  <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>
-                                    {t('profile.modal.attachment_loaded', 'Anexo Carregado')}
-                                  </span>
-                                </div>
-                                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                                  <a
-                                    href={getFileUrl(tempForm.doc_path) || '#'}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ fontSize: '0.85rem', color: '#1d4ed8', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}
-                                  >
-                                    <Eye size={14} /> {t('profile.ui.view', 'Visualizar')}
-                                  </a>
-                                  <button
-                                    type="button"
-                                    onClick={() => setTempForm({ ...tempForm, doc_path: undefined })}
-                                    style={{ fontSize: '0.85rem', color: '#ef4444', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}
-                                    title={t('profile.modal.remove_attachment_resend', 'Remover anexo para reenviar')}
-                                  >
-                                    <Trash2 size={14} /> {t('profile.modal.delete_attachment', 'Excluir Anexo')}
-                                  </button>
-                                </div>
-                              </div>
-                              {/\.(jpe?g|png|webp)$/i.test(tempForm.doc_path) && (
-                                <div style={{ marginTop: '10px' }}>
-                                  <img
-                                    src={getFileUrl(tempForm.doc_path) || ''}
-                                    alt={t('profile.modal.preview', 'Preview')}
-                                    style={{ maxHeight: '100px', maxWidth: '100%', objectFit: 'contain', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="file-input-wrapper" style={{ marginTop: '6px' }}>
-                              <FileInputButton
-                                onChange={async (e) => {
-                                  const file = e.target.files?.[0];
-                                  if (!file) return;
-                                  const fd = new FormData();
-                                  fd.append('arquivo', file);
-                                  fd.append('descricao', `Doc Etapa: ${editingItinEtapa || 'Itinerário'}`);
-                                  try {
-                                    const res = await api.post(`/usuarios/${id}/documentos`, fd, {
-                                      headers: { 'Content-Type': 'multipart/form-data' }
-                                    });
-                                    const newPath = res.data.url || res.data.arquivo_path;
-                                    setTempForm(prev => ({ ...prev, doc_path: newPath }));
-                                  } catch {
-                                    appAlert(t('profile.msgs.doc_load_error', 'Erro ao carregar documento'));
-                                  }
-                                }}
-                                accept=".pdf,.jpg,.jpeg,.png"
-                              />
-                            </div>
-                          )}
-                        </div>
+                        {renderDocPathsEditor(t('profile.modal.attach_doc_proof', 'Anexar Documento / Comprovante (PDF, JPG, PNG)'), 'itinerario')}
                       </>
                     )}
                     {showAddForm === 'formacao' && (
@@ -4620,55 +4681,7 @@ const PerfilMissionario: React.FC = () => {
                             onChange={e => setTempForm({ ...tempForm, observacoes: e.target.value })}
                           />
                         </div>
-                        <div className="form-group">
-                          <label>{t('profile.modal.attach_doc_image', 'Anexar Documento / Imagem (Certificado, Diploma, Declaração)')}</label>
-                          {tempForm.doc_path ? (
-                            <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0', marginTop: '6px' }}>
-                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  <FileText size={18} style={{ color: '#013375' }} />
-                                  <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>
-                                    {t('profile.modal.attachment_loaded', 'Anexo Carregado')}
-                                  </span>
-                                </div>
-                                <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                                  <a
-                                    href={getFileUrl(tempForm.doc_path) || '#'}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    style={{ fontSize: '0.85rem', color: '#1d4ed8', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}
-                                  >
-                                    <Eye size={14} /> {t('profile.ui.view', 'Visualizar')}
-                                  </a>
-                                  <button
-                                    type="button"
-                                    onClick={() => setTempForm({ ...tempForm, doc_path: undefined })}
-                                    style={{ fontSize: '0.85rem', color: '#ef4444', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}
-                                    title={t('profile.modal.remove_attachment_resend', 'Remover anexo para reenviar')}
-                                  >
-                                    <Trash2 size={14} /> {t('profile.modal.delete_attachment', 'Excluir Anexo')}
-                                  </button>
-                                </div>
-                              </div>
-                              {/\.(jpe?g|png|webp)$/i.test(tempForm.doc_path) && (
-                                <div style={{ marginTop: '10px' }}>
-                                  <img
-                                    src={getFileUrl(tempForm.doc_path) || ''}
-                                    alt={t('profile.modal.preview', 'Preview')}
-                                    style={{ maxHeight: '100px', maxWidth: '100%', objectFit: 'contain', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="file-input-wrapper" style={{ marginTop: '6px' }}>
-                              <FileInputButton
-                                onChange={e => uploadGenericDoc(e, 'formacao-academica')}
-                                accept=".pdf,.jpg,.jpeg,.png"
-                              />
-                            </div>
-                          )}
-                        </div>
+                        {renderDocPathsEditor(t('profile.modal.attach_doc_image', 'Anexar Documento / Imagem (Certificado, Diploma, Declaração)'), 'formacao-academica')}
                       </>
                     )}
 

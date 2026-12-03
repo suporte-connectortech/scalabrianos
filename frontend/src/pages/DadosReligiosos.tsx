@@ -77,6 +77,7 @@ const DadosReligiosos: React.FC = () => {
     const formData = new FormData();
     formData.append('arquivo', file);
     formData.append('descricao', pendingDocDesc);
+    formData.append('categoria', 'religioso');
 
     setIsSaving(true);
     try {
