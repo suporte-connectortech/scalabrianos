@@ -1034,6 +1034,8 @@ const Administradores: React.FC = () => {
                           value={editingProfile.login}
                           onChange={e => setEditingProfile({ ...editingProfile, login: e.target.value })}
                           required
+                          autoComplete="off"
+                          name="login-acesso"
                           style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0', width: '100%', fontSize: '0.95rem', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
                           placeholder="email@exemplo.com"
                         />
@@ -1050,6 +1052,8 @@ const Administradores: React.FC = () => {
                               value={editingProfile.password || ''}
                               onChange={e => setEditingProfile({ ...editingProfile, password: e.target.value })}
                               required={editingProfile.id === 0}
+                              autoComplete="new-password"
+                              name="nova-senha-acesso"
                               style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0', width: '100%', fontSize: '0.95rem', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
                               placeholder="••••••••"
                             />

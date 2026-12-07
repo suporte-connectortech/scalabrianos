@@ -1558,7 +1558,8 @@ app.post('/api/usuarios', authenticateToken, async (req, res) => {
     // Send welcome email
     await sendWelcomeEmail(login, nome, password);
 
-    res.status(201).json({ id: newId, ...req.body });
+    const { password: _omitPassword, ...bodySemSenha } = req.body;
+    res.status(201).json({ ...bodySemSenha, id: newId });
   } catch (error) {
     console.error('Error creating user:', error);
     res.status(500).json({ message: error.message });
@@ -2106,7 +2107,7 @@ app.post('/api/casas-religiosas', authenticateToken, async (req, res) => {
     const [result] = await db.query(sql, params);
 
     await logAction(req.user.id, 'CRIAR_CASA_RELIGIOSA', 'tb_casas_religiosas', `Casa "${nome}" criada em ${regional || 'N/A'}`);
-    res.status(201).json({ id: result.insertId, ...req.body });
+    res.status(201).json({ ...req.body, id: result.insertId });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
