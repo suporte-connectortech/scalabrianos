@@ -817,7 +817,7 @@
       "house_history": "Histórico Casa Religiosa",
       "annual": "Anual",
       "hint_individual_title": "Prestação de Contas — Missionário:",
-      "hint_individual": "sua planilha individual mensal. Após preencher, finalize e envie para conferência.",
+      "hint_individual": "sua planilha individual mensal. Após preencher, finalize: os valores entram direto na planilha da Casa Religiosa.",
       "hint_comunidade_title": "Planilha da Comunidade/Casa Religiosa:",
       "hint_comunidade": "consolida os valores individuais dos missionários com os da casa. Preencha e encaminhe para aprovação do Ecônomo Regional (SEDE).",
       "summary": {
@@ -1150,6 +1150,8 @@
       "save_comunidade": "Salvar Prestação",
       "send_to_regional": "Enviar para o Regional",
       "send_for_review": "Enviar para Conferência",
+      "finalize_confirm": "Deseja finalizar a prestação de contas? Os valores serão lançados diretamente na planilha da Casa Religiosa e você não poderá mais editá-la.",
+      "finalize_success": "Prestação de contas finalizada! Os valores já foram lançados na planilha da Casa Religiosa.",
       "finalize_self": "Finalizar Prestação",
       "finalize_send": "Finalizar e Enviar para Ecônomo",
       "status_validating": "Aguardando Validação do Ecônomo/Superior",

@@ -821,7 +821,7 @@
       "house_history": "Historial Casa Religiosa",
       "annual": "Anual",
       "hint_individual_title": "Rendición de Cuentas — Misionero:",
-      "hint_individual": "su planilla individual mensual. Luego de completarla, finalice y envíe para revisión.",
+      "hint_individual": "su planilla individual mensual. Luego de completarla, finalícela: los valores pasan directamente a la planilla de la Casa Religiosa.",
       "hint_comunidade_title": "Planilla de la Comunidad/Casa Religiosa:",
       "hint_comunidade": "consolida los valores individuales de los misioneros con los de la casa. Complete y envíe para aprobación del Ecónomo Regional (SEDE).",
       "summary": {
@@ -1154,6 +1154,8 @@
       "save_comunidade": "Guardar Rendición",
       "send_to_regional": "enviar a la instancia regional",
       "send_for_review": "Enviar para revisión / conferencia",
+      "finalize_confirm": "¿Desea finalizar la rendición de cuentas? Los valores se registrarán directamente en la planilla de la Casa Religiosa y ya no podrá editarla.",
+      "finalize_success": "¡Rendición de cuentas finalizada! Los valores ya se registraron en la planilla de la Casa Religiosa.",
       "finalize_self": "Finalizar Rendición",
       "finalize_send": "Finalizar y Enviar al Ecónomo",
       "status_validating": "Esperando Validación del Ecónomo/Superior",

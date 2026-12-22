@@ -460,10 +460,8 @@ const PlanilhaMensal: React.FC<Props> = ({ casas, categorias, externalUsuarioId,
   const handleFinalize = async () => {
     if (!user || !validarPeriodoECasa()) return;
 
-    const isSuperiorSelf = isSuperior && (!selectedUserId || selectedUserId === user.id);
-    const confirmMsg = isSuperiorSelf
-      ? 'Deseja finalizar sua planilha? Ela será considerada validada automaticamente.'
-      : 'Deseja finalizar e enviar esta planilha para o ecônomo? Após enviar, você não poderá mais editá-la.';
+    // Não há mais etapa de validação: ao finalizar, os valores entram direto na planilha da Casa Religiosa
+    const confirmMsg = t('planilha.finalize_confirm', 'Deseja finalizar a prestação de contas? Os valores serão lançados diretamente na planilha da Casa Religiosa e você não poderá mais editá-la.');
 
     if (!window.confirm(confirmMsg)) {
       return;
@@ -480,7 +478,7 @@ const PlanilhaMensal: React.FC<Props> = ({ casas, categorias, externalUsuarioId,
       obs_receita: obsReceita,
       obs_despesa: obsDespesa,
       anexo_path: anexoUrl,
-      status: isSuperiorSelf ? 'VALIDADO' : 'EM_VALIDACAO',
+      status: 'VALIDADO',
       itens: entryLogs.map(log => ({
         categoria_id: log.categoriaId,
         valor: log.valor,
@@ -491,7 +489,7 @@ const PlanilhaMensal: React.FC<Props> = ({ casas, categorias, externalUsuarioId,
 
     try {
       await api.post('/financas-mensais', payload);
-      alert(isSuperiorSelf ? 'Sua planilha foi finalizada e validada!' : 'Planilha enviada para validação com sucesso!');
+      alert(t('planilha.finalize_success', 'Prestação de contas finalizada! Os valores já foram lançados na planilha da Casa Religiosa.'));
       loadPlanilha();
     } catch (err: any) {
       alert('Erro ao enviar: ' + (err.response?.data?.message || err.message));
@@ -1184,7 +1182,7 @@ const PlanilhaMensal: React.FC<Props> = ({ casas, categorias, externalUsuarioId,
                     </button>
                     {isOwner && (
                       <button className="btn-save" onClick={handleFinalize} disabled={isSaving} style={{ background: '#10b981', height: '46px', padding: '0 35px', borderRadius: '8px', fontWeight: 800, fontSize: '15px', boxShadow: '0 4px 6px -1px rgba(16, 185, 129, 0.3)' }}>
-                        <CheckCircle size={22} /> {isSuperior && (!selectedUserId || selectedUserId === user?.id) ? t('planilha.finalize_self', 'Finalizar Prestação') : t('planilha.send_for_review', 'Enviar para Conferência')}
+                        <CheckCircle size={22} /> {t('planilha.finalize_self', 'Finalizar Prestação')}
                       </button>
                     )}
                   </>

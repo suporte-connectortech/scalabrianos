@@ -322,6 +322,17 @@ const HIDDEN_TEST_USERS = [
 const HIDDEN_USERS_SQL = "LOWER(TRIM(login)) NOT IN ('felipisousa604@gmail.com', 'missionario.egresso@teste.com', 'felipe@teste.com', 'economo.regional@teste.com')";
 const HIDDEN_USERS_ALIAS_SQL = (alias = 'u') => `LOWER(TRIM(${alias}.login)) NOT IN ('felipisousa604@gmail.com', 'missionario.egresso@teste.com', 'felipe@teste.com', 'economo.regional@teste.com')`;
 
+// Casas com vínculo ativo do usuário. Retorna [null] quando não há nenhuma,
+// para que "casa_id IN (?)" continue válido e não traga resultados.
+const getUserActiveCasaIds = async (userId) => {
+  const [rows] = await db.query(
+    'SELECT DISTINCT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE())',
+    [userId]
+  );
+  const ids = rows.map(r => r.casa_id).filter(id => id != null);
+  return ids.length > 0 ? ids : [null];
+};
+
 // Middleware to verify JWT
 const authenticateToken = (req, res, next) => {
   const authHeader = req.headers['authorization'];
@@ -3573,7 +3584,10 @@ const parseDataLancamento = (value) => {
 };
 
 app.post('/api/financas-mensais', authenticateToken, async (req, res) => {
-  const { usuario_id, casa_id, mes_referencia, itens, total_credito, total_debito, num_missas_superior, anexo_path, obs_receita, obs_despesa, status } = req.body;
+  const { usuario_id, casa_id, mes_referencia, itens, total_credito, total_debito, num_missas_superior, anexo_path, obs_receita, obs_despesa } = req.body;
+  // Não existe mais etapa de validação: a prestação finalizada já é considerada VALIDADA e
+  // entra direto na planilha da Casa Religiosa. EM_VALIDACAO (telas antigas) vira VALIDADO.
+  const status = (req.body.status === 'EM_VALIDACAO' || req.body.status === 'VALIDADO') ? 'VALIDADO' : (req.body.status || 'PENDENTE');
   if (!mes_referencia || !/^\d{4}-\d{2}$/.test(mes_referencia)) {
     return res.status(400).json({ message: 'Selecione o Mês/Ano de referência para prosseguir com a prestação de contas.' });
   }
@@ -3618,15 +3632,15 @@ app.post('/api/financas-mensais', authenticateToken, async (req, res) => {
       }
       planilhaId = existing[0].id;
       await connection.query(
-        'UPDATE tb_financas_mensais SET total_credito = ?, total_debito = ?, num_missas_superior = ?, anexo_path = ?, obs_receita = ?, obs_despesa = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-        [total_credito, total_debito, num_missas_superior || 0, anexo_path || null, obs_receita || null, obs_despesa || null, status || 'PENDENTE', planilhaId]
+        'UPDATE tb_financas_mensais SET total_credito = ?, total_debito = ?, num_missas_superior = ?, anexo_path = ?, obs_receita = ?, obs_despesa = ?, status = ?, validado_por = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        [total_credito, total_debito, num_missas_superior || 0, anexo_path || null, obs_receita || null, obs_despesa || null, status, status === 'VALIDADO' ? req.user.id : null, planilhaId]
       );
       // Clean old items
       await connection.query('DELETE FROM tb_financas_mensais_itens WHERE planilha_id = ?', [planilhaId]);
     } else {
       const [result] = await connection.query(
-        'INSERT INTO tb_financas_mensais (usuario_id, casa_id, mes_referencia, total_credito, total_debito, num_missas_superior, anexo_path, obs_receita, obs_despesa, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [usuario_id, casa_id, mes_referencia, total_credito, total_debito, num_missas_superior || 0, anexo_path || null, obs_receita || null, obs_despesa || null, status || 'PENDENTE']
+        'INSERT INTO tb_financas_mensais (usuario_id, casa_id, mes_referencia, total_credito, total_debito, num_missas_superior, anexo_path, obs_receita, obs_despesa, status, validado_por) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [usuario_id, casa_id, mes_referencia, total_credito, total_debito, num_missas_superior || 0, anexo_path || null, obs_receita || null, obs_despesa || null, status, status === 'VALIDADO' ? req.user.id : null]
       );
       planilhaId = result.insertId;
     }
@@ -3649,8 +3663,8 @@ app.post('/api/financas-mensais', authenticateToken, async (req, res) => {
       WHERE usuario_id = ? AND mensagem LIKE ?
     `, [usuario_id, `%planilha de ${mes_referencia} foi devolvida%`]);
 
-    // Notificação ao Ecônomo Local
-    if (casa_id) {
+    // Aviso ao Ecônomo Local (somente quando a prestação é finalizada, não em rascunho)
+    if (casa_id && status === 'VALIDADO') {
       const [oconomos] = await connection.query(`
         SELECT u.id 
         FROM tb_usuarios u
@@ -3663,7 +3677,7 @@ app.post('/api/financas-mensais', authenticateToken, async (req, res) => {
       for (const oc of oconomos) {
         await connection.query(
           'INSERT INTO tb_notificacoes (usuario_id, mensagem, tipo, link_path) VALUES (?, ?, ?, ?)',
-          [oc.id, `${missNome} acabou de finalizar e enviou sua planilha de ${mes_referencia} para que você valide e faça suas considerações!`, 'SISTEMA', '/financeiro?tab=validacoes_pendentes']
+          [oc.id, `${missNome} finalizou a prestação de contas de ${mes_referencia}. Os valores já foram lançados na planilha da Casa Religiosa.`, 'SISTEMA', '/financeiro']
         );
       }
     }
@@ -4607,12 +4621,8 @@ app.get('/api/validacoes/pendentes', authenticateToken, async (req, res) => {
     const isRegional = req.user.role === 'ECONOMO_REGIONAL' || req.user.role === 'SUPERIOR_REGIONAL' || (dbUser && (dbUser.role === 'ECONOMO_REGIONAL' || dbUser.role === 'SUPERIOR_REGIONAL'));
     const isLocalEco = req.user.role === 'ECONOMO_LOCAL' || (dbUser && dbUser.is_oconomo);
 
-    // Fetch userCasaId
-    const [houseRow] = await db.query(
-      'SELECT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE()) LIMIT 1',
-      [req.user.id]
-    );
-    const userCasaId = houseRow.length > 0 ? houseRow[0].casa_id : null;
+    // Todas as casas ativas do usuário (um ecônomo pode ter mais de um vínculo ativo)
+    const userCasaIds = await getUserActiveCasaIds(req.user.id);
 
     const items = [];
 
@@ -4632,8 +4642,8 @@ app.get('/api/validacoes/pendentes', authenticateToken, async (req, res) => {
     `;
     const paramsMensal = [];
     if (!isAdmin && !isRegional) {
-      queryMensal += " AND p.casa_id = ?";
-      paramsMensal.push(userCasaId);
+      queryMensal += " AND p.casa_id IN (?)";
+      paramsMensal.push(userCasaIds);
     }
     const [rowsMensal] = await db.query(queryMensal, paramsMensal);
     rowsMensal.forEach(r => {
@@ -4667,8 +4677,8 @@ app.get('/api/validacoes/pendentes', authenticateToken, async (req, res) => {
       `;
       const paramsConsolidado = [];
       if (!isAdmin && !isRegional) {
-        queryConsolidado += " AND p.casa_id = ?";
-        paramsConsolidado.push(userCasaId);
+        queryConsolidado += " AND p.casa_id IN (?)";
+        paramsConsolidado.push(userCasaIds);
       }
       const [rowsConsolidado] = await db.query(queryConsolidado, paramsConsolidado);
       rowsConsolidado.forEach(r => {
@@ -4701,12 +4711,8 @@ app.get('/api/validacoes/historico/missionario', authenticateToken, async (req, 
     const isAdmin = req.user.role === 'ADMIN_GERAL';
     const isRegional = req.user.role === 'ECONOMO_REGIONAL' || req.user.role === 'SUPERIOR_REGIONAL' || (dbUser && (dbUser.role === 'ECONOMO_REGIONAL' || dbUser.role === 'SUPERIOR_REGIONAL'));
 
-    // Fetch userCasaId
-    const [houseRow] = await db.query(
-      'SELECT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE()) LIMIT 1',
-      [req.user.id]
-    );
-    const userCasaId = houseRow.length > 0 ? houseRow[0].casa_id : null;
+    // Todas as casas ativas do usuário (um ecônomo pode ter mais de um vínculo ativo)
+    const userCasaIds = await getUserActiveCasaIds(req.user.id);
 
     let query = `
       SELECT p.id, p.usuario_id, p.casa_id, u.nome as nome_usuario_ou_casa, c.nome as nome_casa, p.mes_referencia, p.status, p.updated_at, v.nome as nome_validador,
@@ -4723,8 +4729,8 @@ app.get('/api/validacoes/historico/missionario', authenticateToken, async (req, 
     `;
     const params = [];
     if (!isAdmin && !isRegional) {
-      query += " AND p.casa_id = ?";
-      params.push(userCasaId);
+      query += " AND p.casa_id IN (?)";
+      params.push(userCasaIds);
     }
     query += " ORDER BY p.updated_at DESC";
     const [rows] = await db.query(query, params);
@@ -4755,12 +4761,8 @@ app.get('/api/validacoes/historico/casa', authenticateToken, async (req, res) =>
     const isAdmin = req.user.role === 'ADMIN_GERAL';
     const isRegional = req.user.role === 'ECONOMO_REGIONAL' || req.user.role === 'SUPERIOR_REGIONAL' || (dbUser && (dbUser.role === 'ECONOMO_REGIONAL' || dbUser.role === 'SUPERIOR_REGIONAL'));
 
-    // Fetch userCasaId
-    const [houseRow] = await db.query(
-      'SELECT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE()) LIMIT 1',
-      [req.user.id]
-    );
-    const userCasaId = houseRow.length > 0 ? houseRow[0].casa_id : null;
+    // Todas as casas ativas do usuário (um ecônomo pode ter mais de um vínculo ativo)
+    const userCasaIds = await getUserActiveCasaIds(req.user.id);
 
     let query = `
       SELECT p.id, p.casa_id, u.nome as nome_usuario_ou_casa, c.nome as nome_casa, p.mes_referencia, p.status, p.updated_at, v.nome as nome_validador, p.usuario_id,
@@ -4776,8 +4778,8 @@ app.get('/api/validacoes/historico/casa', authenticateToken, async (req, res) =>
     `;
     const params = [];
     if (!isAdmin && !isRegional) {
-      query += " AND p.casa_id = ?";
-      params.push(userCasaId);
+      query += " AND p.casa_id IN (?)";
+      params.push(userCasaIds);
     }
     query += " ORDER BY p.updated_at DESC";
     const [rows] = await db.query(query, params);
@@ -4809,12 +4811,8 @@ app.get('/api/extratos/missionarios', authenticateToken, async (req, res) => {
     const isRegional = req.user.role === 'ECONOMO_REGIONAL' || req.user.role === 'SUPERIOR_REGIONAL' || (dbUser && (dbUser.role === 'ECONOMO_REGIONAL' || dbUser.role === 'SUPERIOR_REGIONAL'));
     const isLocalEco = req.user.role === 'ECONOMO_LOCAL' || (dbUser && dbUser.is_oconomo);
 
-    // Fetch userCasaId
-    const [houseRow] = await db.query(
-      'SELECT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE()) LIMIT 1',
-      [req.user.id]
-    );
-    const userCasaId = houseRow.length > 0 ? houseRow[0].casa_id : null;
+    // Todas as casas ativas do usuário (um ecônomo pode ter mais de um vínculo ativo)
+    const userCasaIds = await getUserActiveCasaIds(req.user.id);
 
     let query = `
       SELECT p.id, p.usuario_id, p.casa_id, u.nome as nome_missionario, p.mes_referencia, p.total_credito, p.total_debito, (p.total_credito - p.total_debito) as saldo, p.updated_at as data_validacao, c.nome as nome_casa
@@ -4826,8 +4824,8 @@ app.get('/api/extratos/missionarios', authenticateToken, async (req, res) => {
     const params = [];
     if (!isAdmin && !isRegional) {
       if (isLocalEco) {
-        query += " AND p.casa_id = ?";
-        params.push(userCasaId);
+        query += " AND p.casa_id IN (?)";
+        params.push(userCasaIds);
       } else {
         query += " AND p.usuario_id = ?";
         params.push(req.user.id);
@@ -4848,12 +4846,8 @@ app.get('/api/extratos/casas', authenticateToken, async (req, res) => {
     const isAdmin = req.user.role === 'ADMIN_GERAL';
     const isRegional = req.user.role === 'ECONOMO_REGIONAL' || req.user.role === 'SUPERIOR_REGIONAL' || (dbUser && (dbUser.role === 'ECONOMO_REGIONAL' || dbUser.role === 'SUPERIOR_REGIONAL'));
 
-    // Fetch userCasaId
-    const [houseRow] = await db.query(
-      'SELECT casa_id FROM tb_missionario_casas WHERE usuario_id = ? AND (data_fim IS NULL OR data_fim >= CURDATE()) LIMIT 1',
-      [req.user.id]
-    );
-    const userCasaId = houseRow.length > 0 ? houseRow[0].casa_id : null;
+    // Todas as casas ativas do usuário (um ecônomo pode ter mais de um vínculo ativo)
+    const userCasaIds = await getUserActiveCasaIds(req.user.id);
 
     let query = `
       SELECT p.id, p.casa_id, c.nome as nome_casa, p.mes_referencia, p.total_credito, p.total_debito, (p.total_credito - p.total_debito) as saldo, p.updated_at as data_validacao, p.usuario_id
@@ -4863,8 +4857,8 @@ app.get('/api/extratos/casas', authenticateToken, async (req, res) => {
     `;
     const params = [];
     if (!isAdmin && !isRegional) {
-      query += " AND p.casa_id = ?";
-      params.push(userCasaId);
+      query += " AND p.casa_id IN (?)";
+      params.push(userCasaIds);
     }
     query += " ORDER BY p.mes_referencia DESC, p.updated_at DESC";
     const [rows] = await db.query(query, params);
